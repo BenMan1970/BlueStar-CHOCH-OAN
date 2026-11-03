@@ -19,3 +19,4 @@ requests==2.32.4
 urllib3==2.8.0
 Pillow==12.3.0
 tzdata
+six
