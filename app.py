@@ -84,9 +84,52 @@ from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer, Table,
 # SECTION 1 — CONSTANTES & REGISTRE DES REGLES
 # =====================================================================
 
-SCANNER_VERSION: Final[str] = "5.28"
-RULE_VERSION: Final[str] = "choch.v58.r13"
+SCANNER_VERSION: Final[str] = "5.30"
+RULE_VERSION: Final[str] = "choch.v58.r14"
 SCHEMA_VERSION: Final[str] = "3.2.0"
+# 5.30 (LOT B2 : D2/D10, UI SEULEMENT -> aucun changement de regle, JSON
+#   3.2.0 et bytes du pipeline inchanges par rapport au lot B1) :
+#   O3 : si les precisions d'affichage viennent de la table figee (API des
+#        instruments indisponible), un avertissement l'indique a l'ecran
+#        (information seulement ; aucun changement de regle).
+#   D2 : colonne « Re-cassure » dans le tableau Streamlit : le niveau du
+#        signal a deja ete franchi en cloture dans le meme sens depuis son
+#        pivot (C-09). Information seulement : aucun filtrage, aucun champ
+#        JSON, aucun export modifie.
+#   D10 : colonne « Age prix ref. » : age, a l'heure du scan, de la derniere
+#        cloture du timeframe utilisee comme prix de reference (le prix
+#        « actuel » n'est pas un prix temps reel). Information seulement.
+# 5.30 (LOT B1 : D3 troncature a l'ancre du signal -> RULE_VERSION r14 ;
+#   SCHEMA_VERSION 3.2.0 inchange, aucun champ JSON ajoute/retire, signal_id
+#   change par construction avec RULE_VERSION) :
+#   D3 : pivots, tendance et ATR sont recalcules sur df.iloc[:idx+1] pour
+#        chaque ancre idx examinee. L'evaluation de la bougie (prix courant,
+#        invalidation, anciennete) continue de voir la serie complete, donc
+#        aucun signal a l'offset 0 n'est modifie. Effet mesure sur le golden :
+#        33 ecarts / 18 400 (32 ajouts Weekly aux offsets 1-5, 1 Stale retire),
+#        aucun ecart H1/H4/D1. Effet reel : 0 signal ajoute/retire, 0 signal
+#        modifie (hors rule_version/signal_id) sur les campagnes practice.
+#   D4 : plafond BOS D1/Weekly conserve ; toute justification par un backtest
+#        causal non reproductible est retiree des commentaires.
+# 5.29 (LOT A : securisation SANS changement de regle -> RULE_VERSION r13,
+#   SCHEMA_VERSION 3.2.0 et signal_id IDENTIQUES a 5.28 ; seul scanner_version
+#   change dans le JSON ; signaux, scores, statuts, niveaux inchanges) :
+#   C-01 couverture incomplete (no_data / failed / aborted / timed_out)
+#        signalee a l'ecran : avertissement, rouge au-dela de 10 % des unites.
+#        "Aucun signal" n'est plus affiche seul quand la couverture est
+#        incomplete.
+#   C-02 flux fige : age de la derniere bougie complete par unite compare a
+#        FEED_MAX_AGE_HOURS ; ALERTE seulement (aucun signal filtre).
+#   C-04 horodatage du scan et environnement affiches ; l'ancien tableau est
+#        retire des qu'un nouveau scan demarre (plus de tableau perime sous
+#        une erreur).
+#   C-06 bougie non finie journalisee ; prix <= 0 ecarte et journalise
+#        (donnee invalide, jamais un prix de marche).
+#   C-13 CHOCH_PRECISION_POLICY inconnue : ConfigError (plus de repli
+#        silencieux sur une faute de frappe).
+#   C-14 AccountInstruments vide ou incomplet : leve (non mis en cache) ; le
+#        repli de politique s'applique.
+#   N-1  un export (CSV/PNG/PDF) en panne n'efface plus le tableau.
 # 5.28 (relecture experte du rapport final ; corrections de classe A/B ;
 #   AUCUN changement de regle -> RULE_VERSION r13 et signal_id identiques) :
 #   B4 message UI : si le pipeline JSON a echoue (tableau vide par B2),
@@ -305,9 +348,9 @@ EMITTED_STATUSES: Final[tuple[str, ...]] = ("Fresh", "Aged", "Invalidated")
 #   forcee cf. get_session) un BOS plafonne a 25+10+10+15 = 60 < MIN_SCORE ->
 #   les BOS D1/Weekly ne sont JAMAIS emis. Ce plafond est INTENTIONNEL et
 #   CONSERVE.
-#   HONNETETE (audit M2, remarque #2) : la justification historique
-#   "backtest causal n=509" n'est PAS reproductible a partir des artefacts du
-#   depot : son statut empirique est NON VERIFIE. Il ne faut donc PAS lire ce
+#   HONNETETE (audit M2, remarque #2) : la justification historique par un
+#   backtest causal n'est PAS reproductible a partir des artefacts du depot :
+#   son statut empirique est NON VERIFIE. Il ne faut donc PAS lire ce
 #   commentaire comme une preuve. C'est une decision de regle conservative
 #   (ne pas emettre de BOS D1/Weekly) dont les consequences sur les signaux
 #   emis sont exactement nulles (le filtre ne retire que des signaux qui
@@ -352,6 +395,16 @@ OANDA_WEEKLY_ALIGNMENT: Final[str] = "Friday"
 PRECISION_CACHE_TTL_SECONDS: Final[int] = 3600
 PINNED_PRECISION_SOURCE: Final[str] = "pinned:2026-09-25"
 PNG_ROWS_PER_PAGE: Final[int] = 40
+# 5.29 (lot A) : seuils d'ALERTE (jamais de filtrage de signal). Choix de
+# conception NON backteste : marge large pour couvrir week-end, ferie et
+# pauses CFD (ex. long week-end de Paques) sans calendrier ; un flux fige de
+# plusieurs jours est signale. Une fausse alerte orange reste possible sur
+# quelques CFD un jour ferie : elle n'efface ni ne modifie aucun signal.
+COVERAGE_ALERT_RED_RATIO: Final[float] = 0.10
+FEED_MAX_AGE_HOURS: Final[Mapping[str, int]] = {
+    "H1": 120, "H4": 120, "D1": 120, "Weekly": 240,
+}
+VALID_PRECISION_POLICIES: Final[tuple[str, ...]] = ("pinned_fallback", "strict")
 
 DISPLAY_COLS: Final[tuple[str, ...]] = (
     "Instrument", "Timeframe", "Type", "Ordre", "Signal",
@@ -740,6 +793,12 @@ def _candles_to_df(raw: Sequence[Mapping[str, Any]], inst: str,
                  granularity=gran, err=str(exc))
             continue
         if not all(math.isfinite(v) for v in (o, h, lo, cl)):
+            _log(logging.WARNING, "candle_nonfinite", instrument=inst,
+                 granularity=gran, t=t)
+            continue
+        if min(o, h, lo, cl) <= 0:
+            _log(logging.WARNING, "candle_nonpositive", instrument=inst,
+                 granularity=gran, t=t)
             continue
         if not (h >= lo and h >= max(o, cl) and lo <= min(o, cl)):
             _log(logging.WARNING, "candle_inconsistent", instrument=inst,
@@ -786,10 +845,11 @@ def detect_swing_points(data: pd.DataFrame, tf: str) -> list[SwingDict]:
     pivots de meme type au prix STRICTEMENT egal espaces de <= lookback
     barres (on garde le plus ancien, cf. la boucle de fusion ci-dessous).
 
-    Residu documente (C-5) : ``start`` est ancre sur n, pas sur l'idx du
-    signal ; les etiquettes HH/HL/LL de pivots anciens peuvent differer
-    entre un prefixe et la serie complete (mesure LOT B : 0 signal emis
-    modifie). Non corrige volontairement (cout x40).
+    ``start`` est ancre sur n (fin de la serie recue) : sur une serie
+    complete, des pivots anciens sortent de la fenetre quand la serie glisse
+    (C-03). Depuis 5.30 (D3), ``detect_choch`` appelle cette fonction sur
+    ``df.iloc[:idx+1]`` pour chaque ancre, ce qui supprime ce residu pour la
+    detection ; il reste vrai pour tout appel sur une serie complete.
     """
     lookback = SWING_LOOKBACK[tf]
     history = SWING_HISTORY[tf]
@@ -1031,16 +1091,17 @@ def _evaluate_candle(*, idx: int, df: pd.DataFrame, ohlc: _Ohlc,
 
 def detect_choch(df: pd.DataFrame, tf: str, inst: str,
                  prec: int) -> Optional[SignalCore]:
-    """Detection causale par offset : pour chaque idx, pivots, tendance et
-    ATR ne voient que les donnees confirmees a idx. Le premier match (le
-    plus recent) gagne.
+    """Detection causale par offset, avec TRONCATURE A L'ANCRE (D3).
+
+    Pour chaque idx examine, les pivots, la tendance et l'ATR ne voient que
+    ``df.iloc[:idx+1]``. L'evaluation de la bougie garde la serie complete
+    (prix courant = derniere cloture, invalidation sur les clotures
+    posterieures, anciennete) : c'est la condition pour ne pas modifier les
+    signaux a l'offset 0. Le premier match (le plus recent) gagne.
 
     `prec` (displayPrecision OANDA) n'est utilise que pour le calcul de
     dist_atr (R13-1) : c'est la precision de PUBLICATION, qui doit etre la
     meme dans le domaine et dans le validateur."""
-    swings = detect_swing_points(df, tf)
-    if not swings:
-        return None
     n = len(df)
     lookback = SWING_LOOKBACK[tf]
     ohlc = _Ohlc(
@@ -1053,12 +1114,17 @@ def detect_choch(df: pd.DataFrame, tf: str, inst: str,
         idx = n - 1 - offset
         if idx < 1:
             break
+        # D3 : tout ce qui determine le niveau et le filtre est recalcule sur
+        # le prefixe ferme a idx. La serie complete reste utilisee pour
+        # _evaluate_candle (current_price, invalidation, candles_elapsed).
+        window = df.iloc[: idx + 1]
+        swings = detect_swing_points(window, tf)
         # pivot i confirme a la bougie i+lookback, qui doit etre <= idx-1
         prev_swings = [s for s in swings if s["idx"] <= idx - (lookback + 1)]
         trend = get_structural_trend(prev_swings)
         if trend == "Range":
             continue
-        atr_val, atr_regime = calc_atr_bundle(df.iloc[: idx + 1], inst)
+        atr_val, atr_regime = calc_atr_bundle(window, inst)
         if not (math.isfinite(atr_val) and atr_val > 0):
             continue
         sig = _evaluate_candle(idx=idx, df=df, ohlc=ohlc,
@@ -1249,6 +1315,14 @@ def _fetch_precisions(env: str, token_fp: str, cache_bust: int,
         name, prec = item.get("name"), item.get("displayPrecision")
         if isinstance(name, str) and _is_int(prec) and 0 <= prec <= 10:
             out[name] = prec
+    # C-14 : une reponse vide ou incomplete n'est PAS un succes : elle leve
+    # (donc n'est pas mise en cache 1 h) et resolve_precision applique la
+    # politique de repli.
+    missing = [i for i in INSTRUMENTS if i not in out]
+    if missing:
+        raise ConfigError(
+            f"AccountInstruments incomplet : {len(out)}/{len(INSTRUMENTS)} "
+            f"instruments exploitables (manquants : {', '.join(missing[:5])})")
     return out
 
 
@@ -1260,6 +1334,10 @@ def resolve_precision(creds: OandaCredentials,
       strict : API obligatoire ; sinon AUCUNE precision -> unites failed."""
     policy = (os.environ.get("CHOCH_PRECISION_POLICY")
               or "pinned_fallback").strip().lower()
+    if policy not in VALID_PRECISION_POLICIES:     # C-13 : jamais de repli muet
+        raise ConfigError(
+            f"CHOCH_PRECISION_POLICY invalide : {policy!r} (attendu "
+            f"{'|'.join(VALID_PRECISION_POLICIES)})")
     pinned = {i: instrument_precision(i) for i in INSTRUMENTS}
     try:
         api_vals = _fetch_precisions(creds.env, _token_fingerprint(creds),
@@ -1362,6 +1440,11 @@ class UnitOutcome:
     sig: Optional[SignalCore] = None
     kind: OutcomeT = "no_signal"    # ignore si sig is not None
     detail: str = ""
+    # C-02 : cloture de la derniere bougie complete retenue (apres as-of) ;
+    # None si l'unite n'a pas atteint la detection.
+    last_close: Optional[datetime] = None
+    # D2 (lot B2) : marquage UI seulement, jamais dans le JSON.
+    recassure: bool = False
 
 
 @dataclass
@@ -1375,6 +1458,47 @@ class ScanResult:
     coverage_counts: dict[str, int]
     env: str = "practice"
     precision: Optional[PrecisionSnapshot] = None
+    # C-02 : unites dont la derniere bougie depasse FEED_MAX_AGE_HOURS
+    # (alerte seulement ; aucun signal n'est filtre).
+    stale_feed: list[str] = field(default_factory=list)
+    # D2/D10 (lot B2) : metadonnees d'affichage, hors JSON et hors exports.
+    recassure: dict[str, bool] = field(default_factory=dict)
+    ref_age_hours: dict[str, float] = field(default_factory=dict)
+
+
+def _is_recassure(df: pd.DataFrame, tf: str, sig: SignalCore) -> bool:
+    """D2 (C-09) : le niveau a-t-il deja ete franchi en CLOTURE dans le meme
+    sens entre son pivot et la bougie de signal ?
+
+    Mesure d'information pour l'UI uniquement : ne filtre rien, n'entre ni
+    dans le JSON ni dans les exports. Reproduit la definition de la mesure
+    C-09 : dernier pivot de meme prix avant l'ancre, puis au moins un
+    franchissement sur deux clotures consecutives.
+    """
+    try:
+        idx = int(df.index.get_loc(sig.signal_time_utc))
+    except (KeyError, TypeError):
+        return False
+    level = float(sig.level)
+    # Meme fenetre que detect_choch (D3) : prefixe ferme a l'ancre. Sur la
+    # serie complete, le pivot du niveau peut etre sorti de la fenetre.
+    swings = detect_swing_points(df.iloc[: idx + 1], tf)
+    pivots = [s for s in swings
+              if s["idx"] < idx and round(float(s["price"]), 5) == round(level, 5)]
+    if not pivots:
+        _log(logging.WARNING, "recassure_pivot_missing",
+             signal_time=str(sig.signal_time_utc), tf=tf)
+        return False
+    start = pivots[-1]["idx"]
+    closes = df["close"].to_numpy(dtype=np.float64)
+    seg = closes[start:idx]
+    if seg.size < 2:
+        return False
+    up = sig.direction == "Bullish"
+    for a, b in zip(seg[:-1], seg[1:]):
+        if ((a <= level < b) if up else (b < level <= a)):
+            return True
+    return False
 
 
 def _scan_one_inner(inst: str, tf: str, gran: str, cache_bust: int,
@@ -1418,8 +1542,11 @@ def _scan_one_inner(inst: str, tf: str, gran: str, cache_bust: int,
         _log(logging.WARNING, "oanda_insufficient_data_asof",
              instrument=inst, granularity=gran, n=len(df))
         return UnitOutcome(inst, tf, kind="no_data", detail="no_data")
+    last_close = candle_close_time(df.index[-1].to_pydatetime(), tf)
     sig = detect_choch(df, tf, inst, prec)
-    return UnitOutcome(inst, tf, sig=sig)
+    recassure = False if sig is None else _is_recassure(df, tf, sig)
+    return UnitOutcome(inst, tf, sig=sig, last_close=last_close,
+                       recassure=recassure)
 
 
 def _scan_one(inst: str, tf: str, gran: str, cache_bust: int,
@@ -1461,6 +1588,9 @@ def run_scan(creds: OandaCredentials, cache_bust: int,
         "timed_out": 0,
     }
     handled: set[Future[UnitOutcome]] = set()
+    stale_feed: list[str] = []      # C-02 (alerte seulement)
+    recassure: dict[str, bool] = {}  # D2 (UI seulement)
+    ref_age_hours: dict[str, float] = {}  # D10 (UI seulement)
 
     executor = _get_scan_executor()
     futures: dict[Future[UnitOutcome], tuple[str, str, str]] = {}
@@ -1488,6 +1618,10 @@ def run_scan(creds: OandaCredentials, cache_bust: int,
             if progress_callback is not None:
                 progress_callback(inst, tf)
             return
+        if o.last_close is not None:    # C-02 : fraicheur du flux (alerte)
+            age_h = (scan_time - o.last_close).total_seconds() / 3600.0
+            if age_h > FEED_MAX_AGE_HOURS[o.tf]:
+                stale_feed.append(f"{o.inst}/{o.tf}")
         try:
             if o.sig is not None:
                 # AUD-04 : atomicite row+payload. On construit les DEUX
@@ -1499,6 +1633,12 @@ def run_scan(creds: OandaCredentials, cache_bust: int,
                 if prec is None:  # garanti a la soumission (fail-closed)
                     raise RuntimeError("precision absente apres soumission")
                 row = signal_to_row(o.inst, o.tf, o.sig, prec)
+                sid = row["signal_id"]
+                if o.recassure:
+                    recassure[sid] = True
+                if o.last_close is not None:
+                    ref_age_hours[sid] = max(
+                        0.0, (scan_time - o.last_close).total_seconds() / 3600.0)
                 if o.sig.statut in EMITTED_STATUSES:
                     payload = signal_to_payload(o.inst, o.tf, o.sig,
                                                 scan_time, prec)
@@ -1553,7 +1693,12 @@ def run_scan(creds: OandaCredentials, cache_bust: int,
          errors=len(errors), timed_out=counts["timed_out"],
          auth_aborted=control.auth_aborted, precision_source=precision.source,
          precision_drift=list(precision.drift), counts=counts,
+         stale_feed=len(stale_feed),
          total_ms=round((time.perf_counter() - t0) * 1000, 1))
+    if stale_feed:
+        _log(logging.WARNING, "feed_possibly_frozen", units=len(stale_feed),
+             examples=sorted(stale_feed)[:5])
+    stale_feed.sort()
     # B3 : determinisme de l'output. L'ordre de rows/payloads depend de
     # l'ordre de completion des workers (as_completed) ; on trie a la source
     # pour qu'un consommateur de ScanResult ait un output stable. L'UI
@@ -1564,7 +1709,8 @@ def run_scan(creds: OandaCredentials, cache_bust: int,
     return ScanResult(rows=rows, payloads=payloads, errors=errors,
                       scan_time=scan_time, auth_aborted=control.auth_aborted,
                       coverage_counts=counts, env=creds.env,
-                      precision=precision)
+                      precision=precision, stale_feed=stale_feed,
+                      recassure=recassure, ref_age_hours=ref_age_hours)
 
 
 # =====================================================================
@@ -1977,6 +2123,16 @@ class StoredScan:
     timed_out: int
     auth_aborted: bool
     exports: dict[str, bytes] = field(default_factory=dict)
+    # 5.29 (lot A) : donnees d'alerte et de contexte d'affichage.
+    coverage: dict[str, int] = field(default_factory=dict)
+    stale_feed: list[str] = field(default_factory=list)
+    env: str = ""
+    # 5.30 (lot B2) : metadonnees d'affichage (jamais dans le JSON/export).
+    recassure: dict[str, bool] = field(default_factory=dict)
+    ref_age_hours: dict[str, float] = field(default_factory=dict)
+    # 5.30 : source de la precision d'affichage (api | pinned:... | none).
+    precision_source: str = ""
+    precision_error: str = ""
 
 
 def _build_stored_scan(result: ScanResult) -> StoredScan:
@@ -2033,6 +2189,14 @@ def _build_stored_scan(result: ScanResult) -> StoredScan:
         json_error=json_error, errors=list(result.errors),
         timed_out=result.coverage_counts["timed_out"],
         auth_aborted=result.auth_aborted,
+        coverage=dict(result.coverage_counts),
+        stale_feed=list(result.stale_feed), env=result.env,
+        recassure=dict(result.recassure),
+        ref_age_hours=dict(result.ref_age_hours),
+        precision_source=(result.precision.source
+                          if result.precision is not None else ""),
+        precision_error=((result.precision.error or "")
+                         if result.precision is not None else ""),
     )
 
 
@@ -2065,10 +2229,42 @@ _STATUS_STYLE: Final[Mapping[str, str]] = {
 }
 
 
-def _render_dataframe(df_all: pd.DataFrame) -> None:
+def _format_ref_age(hours: Optional[float]) -> str:
+    """D10 : age lisible du prix de reference (derniere cloture du TF)."""
+    if hours is None or not math.isfinite(hours):
+        return "N/A"
+    if hours < 1.0:
+        return f"{hours * 60.0:.0f} min"
+    return f"{hours:.1f} h"
+
+
+def _render_dataframe(df_all: pd.DataFrame,
+                      recassure: Optional[dict[str, bool]] = None,
+                      ref_age_hours: Optional[dict[str, float]] = None) -> None:
     # F4 : signal_id reste dans df_all (filtrage UI == JSON, exports) mais
     # n'est pas affiche dans le tableau Streamlit.
-    df_view = df_all.drop(columns=["signal_id"], errors="ignore")
+    # D2/D10 : colonnes ajoutees UNIQUEMENT a la vue Streamlit, apres calcul
+    # des metadonnees ; df_all, les exports et le JSON restent inchanges.
+    df_view = df_all.copy()
+    if "signal_id" in df_view.columns:
+        if recassure is not None:
+            df_view["Re-cassure"] = df_view["signal_id"].map(
+                lambda sid: "re-cassure" if recassure.get(sid) else "")
+        if ref_age_hours is not None:
+            df_view["Âge prix réf."] = df_view["signal_id"].map(
+                lambda sid: _format_ref_age(ref_age_hours.get(sid)))
+    df_view = df_view.drop(columns=["signal_id"], errors="ignore")
+    cols = list(df_view.columns)
+    if "Re-cassure" in cols:
+        cols.remove("Re-cassure")
+        pos = cols.index("Statut") + 1 if "Statut" in cols else len(cols)
+        cols.insert(pos, "Re-cassure")
+    if "Âge prix réf." in cols:
+        cols.remove("Âge prix réf.")
+        pos = (cols.index("Distance actuelle %") + 1
+               if "Distance actuelle %" in cols else len(cols))
+        cols.insert(pos, "Âge prix réf.")
+    df_view = df_view[cols]
     styled = (
         df_view.style
         .map(lambda x: "color:#e879f9;font-weight:bold" if x == "CHoCH"
@@ -2083,31 +2279,53 @@ def _render_dataframe(df_all: pd.DataFrame) -> None:
         .map(_style_distance, subset=["Distance%"])
         .map(lambda x: _STATUS_STYLE.get(str(x), ""), subset=["Statut"])
     )
+    if "Re-cassure" in df_view.columns:
+        styled = styled.map(
+            lambda x: "color:#ff9800;font-weight:bold"
+            if x == "re-cassure" else "", subset=["Re-cassure"])
     st.dataframe(styled, hide_index=True, width="stretch")
 
 
 def _render_downloads(scan: StoredScan, df_export: pd.DataFrame) -> None:
     ts = scan.scan_time.strftime("%Y%m%d_%H%M%S")
-    if "csv" not in scan.exports:
-        # to_csv() sans chemin renvoie une chaine : on encode en utf-8-sig
-        # pour que la BOM soit presente (Excel, accents).
-        scan.exports["csv"] = df_export.to_csv(index=False).encode(
-            "utf-8-sig")
-    if "png" not in scan.exports:
-        scan.exports["png"] = generate_png(df_export)
-    if "pdf" not in scan.exports:
-        scan.exports["pdf"] = create_pdf(df_export, scan.scan_time)
+    failed: dict[str, str] = {}
+
+    def _ensure(key: str, build: Callable[[], bytes]) -> None:
+        # N-1 : un export en panne ne doit pas faire perdre le tableau.
+        if key in scan.exports:
+            return
+        try:
+            scan.exports[key] = build()
+        except Exception as exc:  # noqa: BLE001 — frontiere d'export
+            _log(logging.ERROR, "export_failed", kind=key, err=repr(exc))
+            failed[key] = type(exc).__name__
+
+    # to_csv() sans chemin renvoie une chaine : on encode en utf-8-sig
+    # pour que la BOM soit presente (Excel, accents).
+    _ensure("csv", lambda: df_export.to_csv(index=False).encode("utf-8-sig"))
+    _ensure("png", lambda: generate_png(df_export))
+    _ensure("pdf", lambda: create_pdf(df_export, scan.scan_time))
     c1, c2, c3, c4 = st.columns(4)
     with c1:
-        st.download_button("CSV", scan.exports["csv"], f"choch_{ts}.csv",
-                           "text/csv", key=f"dl_csv_{ts}")
+        if "csv" in scan.exports:
+            st.download_button("CSV", scan.exports["csv"], f"choch_{ts}.csv",
+                               "text/csv", key=f"dl_csv_{ts}")
+        else:
+            st.error(f"Export CSV indisponible ({failed.get('csv', '?')})")
     with c2:
-        st.download_button("PNG", scan.exports["png"], f"choch_{ts}.png",
-                           "image/png", key=f"dl_png_{ts}")
+        if "png" in scan.exports:
+            st.download_button("PNG", scan.exports["png"],
+                               f"choch_{ts}.png", "image/png",
+                               key=f"dl_png_{ts}")
+        else:
+            st.error(f"Export PNG indisponible ({failed.get('png', '?')})")
     with c3:
-        st.download_button("PDF", scan.exports["pdf"],
-                           f"choch_signaux_{ts}.pdf", "application/pdf",
-                           key=f"dl_pdf_{ts}")
+        if "pdf" in scan.exports:
+            st.download_button("PDF", scan.exports["pdf"],
+                               f"choch_signaux_{ts}.pdf", "application/pdf",
+                               key=f"dl_pdf_{ts}")
+        else:
+            st.error(f"Export PDF indisponible ({failed.get('pdf', '?')})")
     with c4:
         if scan.json_bytes is not None:
             st.download_button("JSON", scan.json_bytes,
@@ -2117,7 +2335,47 @@ def _render_downloads(scan: StoredScan, df_export: pd.DataFrame) -> None:
             st.error(f"JSON non généré (invariant violé) : {scan.json_error}")
 
 
+def _scan_alerts(scan: StoredScan) -> list[tuple[str, str]]:
+    """C-01 / C-02 : (niveau, message), niveau 'error' ou 'warning'.
+    ALERTES seulement : aucun signal n'est filtre ni modifie."""
+    total = len(INSTRUMENTS) * len(TIMEFRAMES)
+    alerts: list[tuple[str, str]] = []
+    cov = scan.coverage
+    gap_keys = ("no_data", "failed", "aborted", "timed_out")
+    gaps = sum(cov.get(k, 0) for k in gap_keys)
+    if gaps:
+        level = "error" if gaps / total > COVERAGE_ALERT_RED_RATIO \
+            else "warning"
+        detail = ", ".join(f"{k} {cov.get(k, 0)}" for k in gap_keys)
+        alerts.append((level,
+                       f"Couverture incomplète : {gaps}/{total} unités non "
+                       f"analysées ({detail}). Pour ces unités, l'absence "
+                       "de signal n'est pas fiable."))
+    n_stale = len(scan.stale_feed)
+    if n_stale:
+        level = "error" if n_stale / total > COVERAGE_ALERT_RED_RATIO \
+            else "warning"
+        ex = ", ".join(scan.stale_feed[:5]) + ("…" if n_stale > 5 else "")
+        lim = ", ".join(f"{tf} {h} h" for tf, h in FEED_MAX_AGE_HOURS.items())
+        alerts.append((level,
+                       f"Flux possiblement figé : {n_stale}/{total} unité(s) "
+                       "dont la dernière bougie complète dépasse l'âge "
+                       f"toléré ({lim}) : {ex}. Les signaux affichés "
+                       "peuvent être périmés."))
+    return alerts
+
+
 def _render_results(scan: StoredScan) -> None:
+    env_txt = "LIVE" if scan.env == "live" else (scan.env or "inconnu")
+    st.caption(f"Scan du {scan.scan_time.strftime('%Y-%m-%d %H:%M')} UTC — "
+               f"environnement OANDA : {env_txt}")
+    if scan.precision_source.startswith("pinned"):
+        # O3 : repli silencieux jusqu'ici. Information seulement.
+        st.warning("Précisions d'affichage : table figée "
+                   f"({scan.precision_source}) car l'API des instruments est "
+                   f"indisponible ({scan.precision_error or 'erreur inconnue'}). "
+                   "Aucun signal n'est filtré.")
+    alerts = _scan_alerts(scan)
     if scan.auth_aborted:
         st.error("Scan interrompu — trop d'erreurs d'authentification "
                  "OANDA. Vérifiez le token.")
@@ -2127,6 +2385,8 @@ def _render_results(scan: StoredScan) -> None:
     if scan.errors:
         st.warning(f"{len(scan.errors)} erreur(s) : "
                    f"{'; '.join(scan.errors[:5])}")
+    for level, message in alerts:
+        (st.error if level == "error" else st.warning)(message)
     df_all = scan.df
     # E1 : les exports ne contiennent que les signaux VALIDES du pipeline
     # JSON. AUD-03/m3 : si le JSON a echoue (doc is None), on n'exporte
@@ -2166,6 +2426,11 @@ def _render_results(scan: StoredScan) -> None:
             st.info("Tableau suspendu — le pipeline JSON n'a pas pu être "
                     f"validé ({scan.json_error}). Les signaux non validés "
                     "ne sont ni affichés ni exportés.")
+        elif alerts:
+            # C-01 : pas de « aucun signal » rassurant sur une couverture
+            # incomplete ou un flux douteux.
+            st.warning("Aucun signal affiché, mais ce n'est PAS une absence "
+                       "de signal confirmée : voir les alertes ci-dessus.")
         else:
             st.info(f"Aucun signal CHoCH/BOS qualifié (Score ≥ {MIN_SCORE}).")
         return
@@ -2186,8 +2451,14 @@ def _render_results(scan: StoredScan) -> None:
             "CHoCH). **Statut** : Fresh/Aged/Stale selon l'âge en bougies "
             "complètes ; un signal expiré (Stale) n'est jamais émis, même "
             "invalidé (priorité Stale > Invalidated, R11-2) ; Invalidated sur "
-            "clôture au-delà du niveau ± 0,25 ATR.")
-    _render_dataframe(df_all)
+            "clôture au-delà du niveau ± 0,25 ATR. "
+            "**Re-cassure** : le niveau a déjà été franchi en clôture dans le "
+            "même sens depuis son pivot (C-09) ; c'est une information, aucun "
+            "signal n'est filtré. **Âge prix réf.** : ancienneté, à l'heure du "
+            "scan, de la dernière clôture du timeframe utilisée comme prix de "
+            "référence ; ce n'est pas un prix temps réel."
+        )
+    _render_dataframe(df_all, scan.recassure, scan.ref_age_hours)
     if scan.doc is not None and scan.doc["signals"]:
         with st.expander("Aperçu JSON Pipeline (premier signal)"):
             st.json(scan.doc["signals"][0])
@@ -2200,6 +2471,9 @@ def _init_session_state() -> None:
 
 
 def _trigger_scan() -> None:
+    # C-04 : un nouveau scan retire l'ancien resultat ; en cas d'echec, aucun
+    # tableau perime ne reste affiche sous le message d'erreur.
+    st.session_state.scan = None
     try:
         creds = resolve_credentials()
     except ConfigError as exc:
