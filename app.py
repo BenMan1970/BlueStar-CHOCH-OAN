@@ -76,6 +76,7 @@ from oandapyV20.endpoints import instruments
 from oandapyV20.exceptions import V20Error
 from reportlab.lib import colors
 from reportlab.lib.pagesizes import A4, landscape
+from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.lib.styles import ParagraphStyle, getSampleStyleSheet
 from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer, Table,
                                 TableStyle)
@@ -84,9 +85,20 @@ from reportlab.platypus import (Paragraph, SimpleDocTemplate, Spacer, Table,
 # SECTION 1 — CONSTANTES & REGISTRE DES REGLES
 # =====================================================================
 
-SCANNER_VERSION: Final[str] = "5.30"
+SCANNER_VERSION: Final[str] = "5.31"
 RULE_VERSION: Final[str] = "choch.v58.r14"
 SCHEMA_VERSION: Final[str] = "3.2.0"
+# 5.31 (LOT C : EXPORTS PNG/PDF SEULEMENT -> aucun changement de regle,
+#   RULE_VERSION r14, SCHEMA_VERSION 3.2.0 et signal_id IDENTIQUES a 5.30 ;
+#   seul scanner_version change dans le JSON) :
+#   C-19 PNG : largeurs de colonnes proportionnelles au contenu (avant :
+#        largeurs uniformes, « Confirmation (UTC) » et signal_id se
+#        chevauchaient, signal_id etait tronque au bord de l'image).
+#   PDF  : largeurs calculees avec les metriques reelles de la police (avant :
+#        largeurs fixes, en-tetes et valeurs coupes en milieu de mot :
+#        « Instrumen/t », « CHoC/H », « -36.20%_Sque/eze »).
+#   Aucun contenu de cellule modifie ; tableau Streamlit, CSV et JSON
+#   inchanges.
 # 5.30 (LOT B2 : D2/D10, UI SEULEMENT -> aucun changement de regle, JSON
 #   3.2.0 et bytes du pipeline inchanges par rapport au lot B1) :
 #   O3 : si les precisions d'affichage viennent de la table figee (API des
@@ -2018,19 +2030,35 @@ def serialize_pipeline(payloads: Sequence[Mapping[str, Any]],
                       default=_json_default, allow_nan=False).encode("utf-8")
 
 
-# PDF : largeurs calibrees pour ~802 pt (_PDF_USABLE_WIDTH = 801,89 pt
-# exactement, A4 paysage 842 - 2 x 20 de marge, donc la mise a l'echelle
-# proportionnelle s'active a chaque fois : ~0,14 %, inoffensif), police 6.5
-# pt, toutes les cellules en Paragraph (retour a la ligne, splitLongWords
-# pour signal_id).
-_PDF_WIDTHS: Final[Mapping[str, float]] = {
-    "Instrument": 44, "Timeframe": 34, "Type": 32, "Ordre": 32,
-    "Signal": 44, "Niveau": 44, "Distance%": 36, "Distance actuelle %": 40,
-    "Score": 28, "Volatilité": 40, "Force": 32, "BB_Width": 58,
-    "Statut": 46, "Ouverture bougie (UTC)": 50, "Confirmation (UTC)": 50,
-    "signal_id": 192,
-}
+# PDF : largeur utile 801,89 pt (A4 paysage 842 - 2 x 20 de marge), police
+# 6.5 pt, toutes les cellules en Paragraph. 5.31 : largeurs calculees par
+# _pdf_col_widths (les largeurs fixes de la 5.30 coupaient des mots).
 _PDF_USABLE_WIDTH: Final[float] = A4[1] - 40
+_PDF_CELL_PAD: Final[float] = 3.0
+_PDF_FONT_SIZE: Final[float] = 6.5
+
+
+def _pdf_col_widths(cols: Sequence[str], df: pd.DataFrame) -> list[float]:
+    """5.31 : largeur minimale par colonne = plus long mot insecable (en-tete
+    en gras, cellules en police normale) + marges ; l'excedent est reparti
+    proportionnellement. Si la somme depasse la largeur utile (cas
+    improbable), mise a l'echelle proportionnelle (repli de la 5.30)."""
+    need: list[float] = []
+    for c in cols:
+        words = [w for w in str(c).split() if w] or [""]
+        w_head = max(stringWidth(w, "Helvetica-Bold", _PDF_FONT_SIZE)
+                     for w in words)
+        w_cells = 0.0
+        for v in df[c].astype(str):
+            toks = [w for w in v.split() if w] or [""]
+            w_cells = max(w_cells, max(stringWidth(w, "Helvetica",
+                                                   _PDF_FONT_SIZE)
+                                       for w in toks))
+        need.append(max(w_head, w_cells) + 2 * _PDF_CELL_PAD + 1.0)
+    total = sum(need)
+    if total <= 0:
+        return [_PDF_USABLE_WIDTH / max(len(cols), 1)] * len(cols)
+    return [w * _PDF_USABLE_WIDTH / total for w in need]
 
 
 def create_pdf(df_export: pd.DataFrame, scan_time: datetime) -> bytes:
@@ -2043,10 +2071,7 @@ def create_pdf(df_export: pd.DataFrame, scan_time: datetime) -> bytes:
     head = ParagraphStyle("head", parent=cell, fontName="Helvetica-Bold",
                           textColor=colors.white)
     cols = [c for c in DISPLAY_COLS if c in df_export.columns]
-    widths = [_PDF_WIDTHS[c] for c in cols]
-    total = sum(widths)
-    if total > _PDF_USABLE_WIDTH:
-        widths = [w * _PDF_USABLE_WIDTH / total for w in widths]
+    widths = _pdf_col_widths(cols, df_export)
     data: list[list[Any]] = [[Paragraph(_xml_escape(c), head) for c in cols]]
     for row in df_export[cols].itertuples(index=False):
         data.append([Paragraph(_xml_escape(str(v)), cell) for v in row])
@@ -2059,6 +2084,8 @@ def create_pdf(df_export: pd.DataFrame, scan_time: datetime) -> bytes:
         ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
         ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
         ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.beige]),
+        ("LEFTPADDING", (0, 0), (-1, -1), _PDF_CELL_PAD),
+        ("RIGHTPADDING", (0, 0), (-1, -1), _PDF_CELL_PAD),
     ]))
     doc.build([
         Paragraph(f"Rapport des Signaux CHoCH v{SCANNER_VERSION} "
@@ -2071,6 +2098,27 @@ def create_pdf(df_export: pd.DataFrame, scan_time: datetime) -> bytes:
     return buffer.getvalue()
 
 
+def _build_png_figure(page: pd.DataFrame) -> Figure:
+    """5.31 : une page du PNG. Largeurs de colonnes proportionnelles au
+    plus long texte (en-tete ou cellule) ; la largeur de la figure suit le
+    nombre total de caracteres, pour qu'aucun texte ne deborde."""
+    chars = [max([len(str(c))] + [len(str(v)) for v in page[c]]) + 2
+             for c in page.columns]
+    total = float(sum(chars))
+    fig = Figure(figsize=(max(8.0, total * 0.095),
+                          min(max(1.5, (len(page) + 1) * 0.32), 30)))
+    fig.subplots_adjust(0, 0, 1, 1)
+    ax = fig.add_subplot(111)
+    ax.axis("off")
+    tbl = ax.table(cellText=page.values, colLabels=page.columns,
+                   cellLoc="center", loc="center",
+                   colWidths=[c / total for c in chars])
+    tbl.auto_set_font_size(False)
+    tbl.set_fontsize(8)
+    tbl.scale(1.0, 1.8)
+    return fig
+
+
 def generate_png(data: pd.DataFrame) -> bytes:
     """PNG pagine (PNG_ROWS_PER_PAGE lignes/page), pages empilees."""
     cols = [c for c in DISPLAY_COLS if c in data.columns]
@@ -2081,14 +2129,7 @@ def generate_png(data: pd.DataFrame) -> bytes:
     images: list[bytes] = []
     for start in range(0, len(disp), PNG_ROWS_PER_PAGE):
         page = disp.iloc[start:start + PNG_ROWS_PER_PAGE]
-        fig = Figure(figsize=(22, min(max(5, len(page) * 0.35), 30)))
-        ax = fig.add_subplot(111)
-        ax.axis("off")
-        tbl = ax.table(cellText=page.values, colLabels=page.columns,
-                       cellLoc="center", loc="center")
-        tbl.auto_set_font_size(False)
-        tbl.set_fontsize(8)
-        tbl.scale(1.2, 1.8)
+        fig = _build_png_figure(page)
         buf = io.BytesIO()
         fig.savefig(buf, format="png", bbox_inches="tight", dpi=100)
         images.append(buf.getvalue())
